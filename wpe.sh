@@ -10,6 +10,10 @@
 #   wpe.sh toggle                Toggle Wallpaper Engine on/off
 #   wpe.sh restore               Relaunch the saved assignment if not running
 #   wpe.sh restack               Put wallpapers back on top of the background layer
+#   wpe.sh hide <dir>            Move <dir> out of the picker's main view
+#   wpe.sh unhide <dir>          Bring <dir> back to the main view
+#   wpe.sh remove <dir>          Drop <dir> from the picker (its files stay on disk)
+#   wpe.sh unremove <dir>|--all  Bring removed wallpapers back
 
 set -uo pipefail
 
@@ -18,6 +22,10 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-wpe"
 STATE_FILE="$STATE_DIR/screens.json"
 RUN_DIR="$STATE_DIR/run"
 DISABLED_FILE="$STATE_DIR/disabled"
+# JSON arrays of project dirs. Hidden ones leave the picker's main view;
+# removed ones are left out of the list entirely. Steam's files are untouched.
+HIDDEN_FILE="$STATE_DIR/hidden.json"
+REMOVED_FILE="$STATE_DIR/removed.json"
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-wpe/config"
 
 # Persistent local disable switch. The wallpaper assignment is preserved
@@ -109,6 +117,40 @@ write_state() {
   local tmp
   tmp=$(mktemp "$STATE_DIR/screens.XXXXXX") || return 1
   cat >"$tmp" && mv -f "$tmp" "$STATE_FILE"
+}
+
+# Prints the JSON array of dirs in a hidden/removed file, or [] if it is
+# missing or malformed.
+read_set() {
+  if [[ -s $1 ]] && jq -e 'type == "array"' "$1" >/dev/null 2>&1; then
+    jq -c '[.[] | strings] | unique' "$1"
+  else
+    echo '[]'
+  fi
+}
+
+# update_set <file> add|del <dir>: atomically adds or drops one dir.
+update_set() {
+  local file=$1 op=$2 dir=$3 tmp
+  mkdir -p "$STATE_DIR"
+  tmp=$(mktemp "$STATE_DIR/set.XXXXXX") || return 1
+  if read_set "$file" |
+    jq -c --arg op "$op" --arg dir "$dir" \
+      'if $op == "add" then . + [$dir] | unique else map(select(. != $dir)) end' \
+      >"$tmp"; then
+    mv -f "$tmp" "$file"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+# Project dirs are passed as-is from the picker; strip a trailing slash so
+# "dir/" and "dir" are the same entry.
+normalize_dir() {
+  local dir=${1:-}
+  while [[ $dir == */ && $dir != / ]]; do dir=${dir%/}; done
+  printf '%s' "$dir"
 }
 
 # jq program emitting one object per project. Fields are clamped, and file
@@ -211,12 +253,16 @@ cmd_list() {
   is_disabled && disabled=true
 
   local out
-  out=$(printf '%s\n' "$rows" | jq -cs --argjson active "$active" --argjson disabled "$disabled" --rawfile reasons <(printf '%s' "$reasons") --argjson truncated "$truncated" '
-    ($reasons | split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] // "")}) | from_entries) as $why
+  out=$(printf '%s\n' "$rows" | jq -cs --argjson active "$active" --argjson disabled "$disabled" --rawfile reasons <(printf '%s' "$reasons") --argjson truncated "$truncated" \
+    --slurpfile hidden <(read_set "$HIDDEN_FILE") --slurpfile removed <(read_set "$REMOVED_FILE") '
+    ($hidden[0] | map({key: ., value: true}) | from_entries) as $isHidden
+    | ($removed[0] | map({key: ., value: true}) | from_entries) as $isRemoved
+    | ($reasons | split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] // "")}) | from_entries) as $why
     | { active: $active,
         disabled: $disabled,
         truncated: $truncated,
-        wallpapers: (map(select(. != null) | del(.file) | .unsupported = ($why[.dir] // ""))
+        wallpapers: (map(select(. != null and ($isRemoved[.dir] | not)) | del(.file)
+            | .unsupported = ($why[.dir] // "") | .hidden = ($isHidden[.dir] == true))
           | unique_by(.dir)
           | sort_by((.unsupported != ""), (.title | ascii_downcase))) }') || return 1
 
@@ -448,6 +494,54 @@ cmd_toggle() {
   fi
 }
 
+# Hiding and removing only change what the picker lists; the running
+# wallpaper and the files in Steam's folders are left alone.
+require_project() {
+  if [[ -z $1 || ! -f $1/project.json ]]; then
+    echo "omarchy-wpe: not a wallpaper engine project: ${1:-<none>}" >&2
+    return 1
+  fi
+}
+
+cmd_hide() {
+  local dir
+  dir=$(normalize_dir "${1:-}")
+  require_project "$dir" || return 1
+  update_set "$HIDDEN_FILE" add "$dir"
+}
+
+cmd_unhide() {
+  local dir
+  dir=$(normalize_dir "${1:-}")
+  if [[ -z $dir ]]; then
+    echo "omarchy-wpe: unhide needs a wallpaper folder" >&2
+    return 1
+  fi
+  update_set "$HIDDEN_FILE" del "$dir"
+}
+
+cmd_remove() {
+  local dir
+  dir=$(normalize_dir "${1:-}")
+  require_project "$dir" || return 1
+  update_set "$REMOVED_FILE" add "$dir" &&
+    update_set "$HIDDEN_FILE" del "$dir"
+}
+
+cmd_unremove() {
+  local dir
+  if [[ ${1:-} == --all ]]; then
+    rm -f "$REMOVED_FILE"
+    return
+  fi
+  dir=$(normalize_dir "${1:-}")
+  if [[ -z $dir ]]; then
+    echo "omarchy-wpe: unremove needs a wallpaper folder, or --all" >&2
+    return 1
+  fi
+  update_set "$REMOVED_FILE" del "$dir"
+}
+
 # Hyprland stacks surfaces within a layer in the order they were mapped, and
 # has no rule to change that. Omarchy's own background shares the background
 # layer and is re-created whenever the shell restarts, landing on top of the
@@ -472,8 +566,9 @@ cmd_restack() {
   launch
 }
 
+# Hiding and removing only touch the picker's lists, so they work without it.
 if ! command -v linux-wallpaperengine >/dev/null &&
-  [[ ${1:-} != list && ${1:-} != disable ]]; then
+  [[ ! ${1:-} =~ ^(list|disable|hide|unhide|remove|unremove)$ ]]; then
   echo "omarchy-wpe: linux-wallpaperengine is not installed" >&2
   exit 1
 fi
@@ -498,8 +593,9 @@ enable) cmd_enable ;;
 toggle) cmd_toggle ;;
 restore) cmd_restore ;;
 restack) cmd_restack ;;
+hide | unhide | remove | unremove) "cmd_$1" "${@:2}" ;;
 *)
-  sed -n '2,13s/^# \{0,1\}//p' "$0" >&2
+  sed -n '2,17s/^# \{0,1\}//p' "$0" >&2
   exit 2
   ;;
 esac

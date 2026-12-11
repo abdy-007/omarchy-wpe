@@ -58,6 +58,7 @@ To open with a particular monitor preselected, pass
 | Enter / click       | Apply to the selected monitor target       |
 | Tab / Shift+Tab     | Cycle target: All monitors, then each one  |
 | Del                 | Stop the wallpaper on the selected target  |
+| Shift+Del, twice    | Remove the selected wallpaper from the picker |
 | Type                | Filter; Backspace edits, Ctrl+U clears      |
 | Esc                 | Clear the filter, or close                 |
 
@@ -94,6 +95,19 @@ current Lua-based Hyprland configuration, for example:
 ```lua
 o.bind("SUPER + SHIFT + J", "Toggle Wallpaper Engine", "~/.config/omarchy/plugins/lbarto12.omarchy-wpe/wpe.sh toggle")
 ```
+
+### Removing
+
+Removing takes a wallpaper out of the picker entirely, including Wallpaper
+Engine's bundled ones. It doesn't touch the files Steam installed, so a
+wallpaper that is showing keeps running. Removed wallpapers are stored in
+`~/.local/state/omarchy-wpe/removed.json`. To bring them back:
+
+```bash
+~/.config/omarchy/plugins/lbarto12.omarchy-wpe/wpe.sh unremove --all
+```
+
+Workshop items you no longer want at all are best unsubscribed in Steam.
 
 ## Configuration
 
@@ -164,6 +178,13 @@ The suite checks shell syntax and help output, persistent disable/enable/toggle
 state, the disabled status returned by `list`, re-enabling by choosing a
 wallpaper in the picker, and restoring a prior disabled state if applying a
 wallpaper fails. It uses stubs and does not start a real wallpaper renderer.
+
+The picker logic and the remove backend have their own tests:
+
+```bash
+node --test tests/          # picker logic (Model.js)
+bash tests/wpe-hide.test.sh # hide/remove backend, in a throwaway HOME
+```
 
 ## Removal
 

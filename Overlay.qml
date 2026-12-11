@@ -23,6 +23,11 @@ Item {
   property bool opened: false
   property bool loaded: false
   property bool busy: false
+  property string busyText: ""
+  // Ctrl+H switches the grid between the main view and hidden wallpapers.
+  property bool showHidden: false
+  // Shift+Del asks first: the dir waiting for a second Shift+Del.
+  property string pendingRemoveDir: ""
   property bool truncated: false
   property string statusText: ""
   property string listError: ""
@@ -40,7 +45,8 @@ Item {
   property string preferredTarget: ""
   property var active: ({})
   property var wallpapers: []
-  readonly property var filtered: Model.filter(wallpapers, filterText)
+  readonly property var filtered: Model.view(wallpapers, filterText, showHidden)
+  readonly property int viewTotal: Model.countHidden(wallpapers, showHidden)
   readonly property var targets: {
     var out = ["all"]
     var screens = Quickshell.screens
@@ -50,7 +56,10 @@ Item {
   readonly property string target: targets[Math.min(targetIndex, targets.length - 1)] || "all"
   readonly property var current: filtered.length > 0 ? filtered[Math.min(selectedIndex, filtered.length - 1)] : null
 
-  onSelectedIndexChanged: if (!busy) statusText = ""
+  onSelectedIndexChanged: {
+    pendingRemoveDir = ""
+    if (!busy) statusText = ""
+  }
 
   // Shares the [menu] surface tokens so themes that style the menu also
   // style this picker, like the built-in emoji overlay.
@@ -82,6 +91,8 @@ Item {
     filterText = ""
     statusText = ""
     busy = false
+    showHidden = false
+    pendingRemoveDir = ""
     opened = true
     pointerGate.reset()
     selectTarget(preferredTarget)
@@ -155,6 +166,7 @@ Item {
   function setFilter(text) {
     var previousDir = current ? current.dir : ""
     pointerGate.reset()
+    pendingRemoveDir = ""
     filterText = text
     selectedIndex = Math.max(0, Model.indexOfDir(filtered, previousDir))
     Qt.callLater(function() { if (filtered.length > 0) grid.positionViewAtIndex(selectedIndex, GridView.Contain) })
@@ -180,9 +192,10 @@ Item {
     referenceItem: card
   }
 
-  function runAction(args, closeOnSuccess) {
+  function runAction(args, closeOnSuccess, text) {
     if (busy) return
     busy = true
+    busyText = text || "Starting wallpaper…"
     statusText = ""
     actionProc.closeOnSuccess = closeOnSuccess
     actionProc.output = null
@@ -203,7 +216,11 @@ Item {
     actionProc.code = null
     busy = false
 
-    if (code !== 0) statusText = Model.actionError(code, text)
+    if (code !== 0) {
+      statusText = Model.actionError(code, text)
+      // A hide or remove shown ahead of the backend gets undone by the reload.
+      refresh()
+    }
     else if (actionProc.closeOnSuccess) dismiss()
     else refresh()
   }
@@ -220,6 +237,51 @@ Item {
 
   function stopTarget() {
     runAction(["stop", target], false)
+  }
+
+  // Ctrl+H: flip between the main grid and the hidden wallpapers.
+  function toggleHiddenView() {
+    pointerGate.reset()
+    pendingRemoveDir = ""
+    statusText = ""
+    showHidden = !showHidden
+    selectedIndex = 0
+    Qt.callLater(function() { if (filtered.length > 0) grid.positionViewAtIndex(0, GridView.Beginning) })
+  }
+
+  // The tile that takes the selection after the current one leaves the view.
+  function keepPosition(index) {
+    selectedIndex = Math.max(0, Math.min(index, filtered.length - 1))
+    if (filtered.length > 0) grid.positionViewAtIndex(selectedIndex, GridView.Contain)
+  }
+
+  // Alt+H: hide the selected wallpaper, or unhide it in the hidden view. The
+  // grid changes at once; the backend writes it to hidden.json.
+  function toggleHiddenSelected() {
+    if (busy || !current) return
+    var item = current
+    var index = selectedIndex
+    var hide = !item.hidden
+    wallpapers = Model.withHidden(wallpapers, item.dir, hide)
+    keepPosition(index)
+    runAction([hide ? "hide" : "unhide", item.dir], false, "Saving…")
+  }
+
+  // Shift+Del twice: drop the selected wallpaper from the picker. Its files
+  // stay where Steam put them; `wpe.sh unremove --all` brings it back.
+  function removeSelected() {
+    if (busy || !current) return
+    var item = current
+    if (pendingRemoveDir !== item.dir) {
+      pendingRemoveDir = item.dir
+      statusText = "Shift+Del again to remove “" + item.title + "” from the picker"
+      return
+    }
+    pendingRemoveDir = ""
+    var index = selectedIndex
+    wallpapers = Model.without(wallpapers, item.dir)
+    keepPosition(index)
+    runAction(["remove", item.dir], false, "Removing…")
   }
 
   // head -c passes at most one byte past the cap, so an oversized list reaches
@@ -326,9 +388,30 @@ Item {
 
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
+          // Lone modifier presses (the Shift of Shift+Del) change nothing.
+          if (event.key === Qt.Key_Shift || event.key === Qt.Key_Control
+              || event.key === Qt.Key_Alt || event.key === Qt.Key_Meta) return
+          var removeKey = event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)
+          if (!removeKey && root.pendingRemoveDir) {
+            root.pendingRemoveDir = ""
+            if (!root.busy) root.statusText = ""
+          }
+
           if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
+            else if (root.showHidden) root.toggleHiddenView()
             else root.dismiss()
+            event.accepted = true
+          } else if (event.key === Qt.Key_H && (event.modifiers & Qt.ControlModifier)
+                     && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
+            root.toggleHiddenView()
+            event.accepted = true
+          } else if (event.key === Qt.Key_H && (event.modifiers & Qt.AltModifier)
+                     && !(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
+            root.toggleHiddenSelected()
+            event.accepted = true
+          } else if (removeKey) {
+            root.removeSelected()
             event.accepted = true
           } else if (Util.editsFilter(event, root.filterText)) {
             root.setFilter(Util.editedFilter(event, root.filterText))
@@ -396,7 +479,7 @@ Item {
             anchors.right: countLabel.left
             anchors.rightMargin: Style.spacing.xxl
             anchors.verticalCenter: parent.verticalCenter
-            text: root.filterText || "Search wallpapers…"
+            text: root.filterText || (root.showHidden ? "Search hidden wallpapers…" : "Search wallpapers…")
             color: root.foreground
             opacity: root.filterText ? 1 : 0.58
             font.family: root.fontFamily
@@ -409,7 +492,7 @@ Item {
             textFormat: Text.PlainText
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: root.loaded ? root.filtered.length + " / " + root.wallpapers.length + (root.truncated ? "+" : "") : ""
+            text: root.loaded ? (root.showHidden ? "Hidden  ·  " : "") + root.filtered.length + " / " + root.viewTotal + (root.truncated ? "+" : "") : ""
             color: root.foreground
             opacity: 0.58
             font.family: root.fontFamily
@@ -574,6 +657,8 @@ Item {
             text: !root.loaded ? "Loading wallpapers…"
               : root.listError && root.wallpapers.length === 0 ? root.listError
               : root.filterText ? "No matches for “" + root.filterText + "”"
+              : root.showHidden ? "Nothing here."
+              : root.wallpapers.length > 0 ? "No wallpapers to show."
               : "No Wallpaper Engine projects found.\nInstall Wallpaper Engine in Steam and subscribe to wallpapers on the Workshop."
             color: root.foreground
             opacity: 0.7
@@ -637,8 +722,10 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             readonly property string warning: root.statusText || (root.current && root.current.unsupported) || ""
-            text: root.busy ? "Starting wallpaper…"
-              : warning || "Enter apply  ·  Tab monitor  ·  Del stop  ·  Esc close"
+            text: root.busy ? root.busyText
+              : warning || (root.showHidden
+                ? "Enter apply  ·  Shift+Del remove  ·  Esc back"
+                : "Enter apply  ·  Tab monitor  ·  Del stop  ·  Esc close")
             color: warning && !root.busy ? Color.urgent : root.foreground
             opacity: warning && !root.busy ? 1 : 0.58
             font.family: root.fontFamily

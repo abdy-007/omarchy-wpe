@@ -49,6 +49,55 @@ function filter(wallpapers, filterText) {
   return out
 }
 
+// Wallpapers for one view of the picker: the main grid (showHidden false)
+// leaves hidden ones out, the hidden view (Ctrl+H) shows only those.
+function view(wallpapers, filterText, showHidden) {
+  var out = []
+  var wantHidden = !!showHidden
+  for (var i = 0; i < wallpapers.length; i++) {
+    if (!!wallpapers[i].hidden === wantHidden && matches(wallpapers[i], filterText)) out.push(wallpapers[i])
+  }
+  return out
+}
+
+function countHidden(wallpapers, hidden) {
+  var n = 0
+  for (var i = 0; i < wallpapers.length; i++) {
+    if (!!wallpapers[i].hidden === !!hidden) n++
+  }
+  return n
+}
+
+// Copy of wallpapers with dir's hidden flag set, so the grid updates before
+// the backend has written the change.
+function withHidden(wallpapers, dir, hidden) {
+  var out = []
+  for (var i = 0; i < wallpapers.length; i++) {
+    var w = wallpapers[i]
+    if (w.dir === dir) {
+      var copy = {}
+      for (var key in w) copy[key] = w[key]
+      copy.hidden = !!hidden
+      w = copy
+    }
+    out.push(w)
+  }
+  return out
+}
+
+function without(wallpapers, dir) {
+  var out = []
+  for (var i = 0; i < wallpapers.length; i++) {
+    if (wallpapers[i].dir !== dir) out.push(wallpapers[i])
+  }
+  return out
+}
+
+// Bundled with Wallpaper Engine itself rather than from the Workshop.
+function isBundled(wallpaper) {
+  return /\/projects\/defaultprojects\/[^\/]+$/.test(String((wallpaper && wallpaper.dir) || ""))
+}
+
 function screensShowing(active, dir) {
   var out = []
   for (var screen in active) {
@@ -76,6 +125,11 @@ if (typeof module !== "undefined") {
     actionError: actionError,
     matches: matches,
     filter: filter,
+    view: view,
+    countHidden: countHidden,
+    withHidden: withHidden,
+    without: without,
+    isBundled: isBundled,
     screensShowing: screensShowing,
     indexOfDir: indexOfDir,
     typeLabel: typeLabel

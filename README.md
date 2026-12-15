@@ -120,6 +120,8 @@ WPE_VOLUME=15
 WPE_SCALING=fill     # stretch | fit | fill | default
 WPE_FULLSCREEN_PAUSE=never  # never | active | any (see below)
 WPE_EXTRA_ARGS=""    # passed straight to linux-wallpaperengine, e.g. "--disable-mouse"
+WPE_GPU=integrated   # integrated | nvidia (render on the NVIDIA GPU of a hybrid laptop)
+WPE_BIN=linux-wallpaperengine  # or the path to a build, e.g. ~/src/linux-wallpaperengine/build/output/linux-wallpaperengine
 ```
 
 Changes apply the next time you choose a wallpaper.

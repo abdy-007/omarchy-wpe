@@ -49,6 +49,12 @@ WPE_SCALING=fill
 # window on any monitor, so anything but never freezes every screen at once.
 WPE_FULLSCREEN_PAUSE=never
 WPE_EXTRA_ARGS=""
+# integrated | nvidia. nvidia renders on the discrete NVIDIA GPU of a hybrid
+# (PRIME) laptop: faster for heavy scenes, but keeps that GPU awake.
+WPE_GPU=integrated
+# The renderer to run: a command on PATH, or the path to a linux-wallpaperengine
+# build (it's started from its own folder so its bundled libraries are found).
+WPE_BIN=linux-wallpaperengine
 # shellcheck source=/dev/null
 [[ -f $CONFIG_FILE ]] && source "$CONFIG_FILE"
 
@@ -326,14 +332,34 @@ build_args() {
   if [[ $WPE_SILENT == 1 ]]; then ARGS+=(--silent); else ARGS+=(--volume "$WPE_VOLUME"); fi
   # shellcheck disable=SC2206
   [[ -n $WPE_EXTRA_ARGS ]] && ARGS+=($WPE_EXTRA_ARGS)
+
+  # Environment for the renderer; PRIME render offload picks the NVIDIA GPU
+  # for both GLX and EGL (the Wayland output uses EGL).
+  RENDER_ENV=()
+  if [[ $WPE_GPU == nvidia ]]; then
+    RENDER_ENV=(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia)
+    local vendor
+    for vendor in /usr/share/glvnd/egl_vendor.d/10_nvidia.json /etc/glvnd/egl_vendor.d/10_nvidia.json; do
+      if [[ -f $vendor ]]; then
+        RENDER_ENV+=(__EGL_VENDOR_LIBRARY_FILENAMES="$vendor")
+        break
+      fi
+    done
+  fi
 }
 
 start_screen() {
   local screen=$1 signature=$2
   # setsid detaches the renderer from the shell's process group so it outlives
-  # this script; $! is the renderer itself because setsid execs in place.
+  # this script; $! is the renderer itself because setsid and env exec in place.
   # 9>&- keeps the command lock from being inherited and held for its lifetime.
-  setsid linux-wallpaperengine "${ARGS[@]}" >"$RUN_DIR/$screen.log" 2>&1 </dev/null 9>&- &
+  # env's options have to come before the variables it sets
+  local -a launcher=() renderer=("$WPE_BIN")
+  if [[ $WPE_BIN == */* ]]; then
+    launcher=(-C "$(dirname -- "$WPE_BIN")")
+    renderer=("./$(basename -- "$WPE_BIN")")
+  fi
+  setsid env "${launcher[@]}" "${RENDER_ENV[@]}" "${renderer[@]}" "${ARGS[@]}" >"$RUN_DIR/$screen.log" 2>&1 </dev/null 9>&- &
   echo $! >"$RUN_DIR/$screen.pid"
   # Crashes are reported by apply; keep bash's job notice out of stderr.
   disown
@@ -368,7 +394,7 @@ launch() {
 
   for screen in "${!desired[@]}"; do
     build_args "$screen" "${desired[$screen]}"
-    signature=$(printf '%q ' "${ARGS[@]}")
+    signature=$(printf '%q ' "${RENDER_ENV[@]}" "$WPE_BIN" "${ARGS[@]}")
     if screen_alive "$screen" && [[ $(cat "$RUN_DIR/$screen.args" 2>/dev/null) == "$signature" ]]; then
       continue
     fi
@@ -567,9 +593,9 @@ cmd_restack() {
 }
 
 # Hiding and removing only touch the picker's lists, so they work without it.
-if ! command -v linux-wallpaperengine >/dev/null &&
+if ! command -v "$WPE_BIN" >/dev/null &&
   [[ ! ${1:-} =~ ^(list|disable|hide|unhide|remove|unremove)$ ]]; then
-  echo "omarchy-wpe: linux-wallpaperengine is not installed" >&2
+  echo "omarchy-wpe: $WPE_BIN is not installed" >&2
   exit 1
 fi
 

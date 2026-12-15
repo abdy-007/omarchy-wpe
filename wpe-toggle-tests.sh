@@ -40,7 +40,7 @@ if [[ $(printf '%s\n' "$description_columns" | sort -u | wc -l) -ne 1 ]]; then
   exit 1
 fi
 
-source <(sed '/^if ! command -v linux-wallpaperengine/,$d' "$WPE")
+source <(sed '/^if ! command -v "\$WPE_BIN"/,$d' "$WPE")
 
 # Unit-test state transitions without starting a real renderer.
 stop_all() { :; }

@@ -55,6 +55,9 @@ WPE_GPU=integrated
 # The renderer to run: a command on PATH, or the path to a linux-wallpaperengine
 # build (it's started from its own folder so its bundled libraries are found).
 WPE_BIN=linux-wallpaperengine
+# 1 pauses Omarchy's own animated background (owe) while wallpapers cover every
+# monitor, so it doesn't decode video nobody can see.
+WPE_PAUSE_BACKGROUND=1
 # shellcheck source=/dev/null
 [[ -f $CONFIG_FILE ]] && source "$CONFIG_FILE"
 
@@ -592,6 +595,42 @@ cmd_restack() {
   launch
 }
 
+# Present while the background is paused by us rather than by the user. Kept in
+# the runtime dir because owe forgets its manual pause at logout too.
+BACKGROUND_MARKER="${XDG_RUNTIME_DIR:-$RUN_DIR}/omarchy-wpe-background-paused"
+
+# True when every connected monitor shows one of our wallpapers.
+all_covered() {
+  local screen
+  for screen; do screen_alive "$screen" || return 1; done
+}
+
+# Pauses Omarchy's animated background while wallpapers hide it on every
+# monitor and resumes it otherwise. A pause the user set themselves is never
+# taken over or released. owe forgets the pause if it restarts, but then maps a
+# new background surface, which makes the service run restack and end up here.
+sync_background() {
+  local status manual
+  local -a screens=()
+  command -v owe >/dev/null || return 0
+  status=$(timeout 2 owe status 2>/dev/null) || return 0
+  manual=$(jq -r '.manual_pause' <<<"$status" 2>/dev/null)
+  [[ $manual == true || $manual == false ]] || return 0
+  mapfile -t screens < <(connected_monitors)
+  ((${#screens[@]})) || return 0
+
+  if [[ $WPE_PAUSE_BACKGROUND == 1 ]] && all_covered "${screens[@]}"; then
+    [[ $manual == true ]] && return 0
+    timeout 2 owe pause >/dev/null 2>&1 && : >"$BACKGROUND_MARKER"
+  elif [[ -e $BACKGROUND_MARKER ]]; then
+    if [[ $manual == true ]]; then
+      timeout 2 owe resume >/dev/null 2>&1 || return 0
+    fi
+    rm -f "$BACKGROUND_MARKER"
+  fi
+  return 0
+}
+
 # Hiding and removing only touch the picker's lists, so they work without it.
 if ! command -v "$WPE_BIN" >/dev/null &&
   [[ ! ${1:-} =~ ^(list|disable|hide|unhide|remove|unremove)$ ]]; then
@@ -610,6 +649,7 @@ if [[ ${1:-} != list ]]; then
   fi
 fi
 
+STARTED=()
 case ${1:-} in
 list) cmd_list ;;
 apply) cmd_apply "${@:2}" ;;
@@ -625,3 +665,14 @@ hide | unhide | remove | unremove) "cmd_$1" "${@:2}" ;;
   exit 2
   ;;
 esac
+result=$?
+
+case ${1:-} in
+apply | stop | disable | enable | toggle | restore | restack)
+  # Don't pause the background for a renderer that is about to crash; apply
+  # has already waited.
+  [[ $1 == apply ]] || wait_healthy
+  sync_background
+  ;;
+esac
+exit "$result"

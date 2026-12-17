@@ -122,6 +122,7 @@ WPE_FULLSCREEN_PAUSE=never  # never | active | any (see below)
 WPE_EXTRA_ARGS=""    # passed straight to linux-wallpaperengine, e.g. "--disable-mouse"
 WPE_GPU=integrated   # integrated | nvidia (render on the NVIDIA GPU of a hybrid laptop)
 WPE_BIN=linux-wallpaperengine  # or the path to a build, e.g. ~/src/linux-wallpaperengine/build/output/linux-wallpaperengine
+WPE_PAUSE_BACKGROUND=1  # 1 pauses Omarchy's animated background while wallpapers hide it; 0 leaves it playing
 ```
 
 Changes apply the next time you choose a wallpaper.
@@ -133,6 +134,11 @@ much by leaving it off: Hyprland stops asking a covered wallpaper for frames,
 so that monitor's renderer idles on its own. `any` restores upstream's
 behaviour and `active` pauses only while the fullscreen window is focused;
 both only make sense with a single monitor.
+
+`WPE_PAUSE_BACKGROUND` stops Omarchy's own animated background (`owe`) from
+decoding video behind your wallpaper. It is paused only while every monitor
+shows a wallpaper, and resumes when you stop or disable them. If you paused it
+yourself with `owe pause`, it stays paused.
 
 ## How it works
 
